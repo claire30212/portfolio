@@ -426,7 +426,8 @@ function isGeneratedCover(coverUrl) {
 // 1. explicit coverUrl wins
 // 2. OG image scraped from the item's own url
 // 3. headless-browser screenshot of the site, uploaded to Supabase Storage
-// 4. generated Morandi-style SVG, saved under covers/ and served via GitHub Pages
+// 4. generated Morandi-style SVG, uploaded to Supabase Storage (the hosted admin's disk is
+//    ephemeral and never reaches GitHub Pages); falls back to covers/ only if the upload fails
 async function resolveCoverUrl({ name, url, coverUrl }) {
   if (coverUrl) return coverUrl;
 
@@ -438,7 +439,8 @@ async function resolveCoverUrl({ name, url, coverUrl }) {
     if (screenshotUrl) return screenshotUrl;
   }
 
-  return saveMorandiCover(name);
+  const svgUrl = await uploadSvgToStorage(name, generateMorandiCoverSvg(name));
+  return svgUrl || saveMorandiCover(name);
 }
 
 module.exports = {
