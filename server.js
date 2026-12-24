@@ -78,9 +78,9 @@ app.get('/admin/api/items', async (req, res) => {
 
 app.post('/admin/api/items', async (req, res) => {
   try {
-    const { name, description, url, tags, platform, coverUrl, isPublic } = req.body || {};
+    const { name, description, url, tags, techTags, platform, coverUrl, isPublic } = req.body || {};
     if (!name) return res.status(400).json({ error: '缺少作品名稱' });
-    const result = await addToPortfolio({ name, description, url, tags, platform, coverUrl, isPublic });
+    const result = await addToPortfolio({ name, description, url, tags, techTags, platform, coverUrl, isPublic });
     res.json(result.supabase);
   } catch (err) {
     res.status(500).json({ error: err.message });
