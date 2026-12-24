@@ -127,9 +127,9 @@ function exclusive(fn) {
   };
 }
 
-async function addToPortfolio({ name, description, url, tags = [], techTags = [], platform, coverUrl, isPublic = true }) {
-  // --- Resolve cover image: explicit > OG image from url > generated Morandi SVG ---
-  const resolvedCoverUrl = await resolveCoverUrl({ name, url, coverUrl });
+async function addToPortfolio({ name, description, shortDesc, url, tags = [], techTags = [], platform, coverUrl, isPublic = true }) {
+  // --- Resolve cover image: explicit > framed site screenshot > typography cover ---
+  const resolvedCoverUrl = await resolveCoverUrl({ name, url, tags, coverUrl });
 
   // --- Notion ---
   // Reuse the page if the tool is already listed in Notion, so it isn't added twice.
@@ -150,6 +150,7 @@ async function addToPortfolio({ name, description, url, tags = [], techTags = []
     .insert([{
       name,
       description: description || null,
+      short_desc: shortDesc || null,
       url: url || null,
       tags,
       tech_tags: techTags,
@@ -177,7 +178,8 @@ async function listPortfolioItems() {
 }
 
 // Updates a portfolio item in Supabase and keeps the linked Notion page in sync.
-// `fields` may include: name, description, url, tags, platform, coverUrl, isPublic
+// `fields` may include: name, description, shortDesc, url, tags, platform, coverUrl, isPublic
+// (shortDesc is the card text on the site; Notion has no matching property)
 // If `regenerateCover` is true, coverUrl is re-resolved (OG image / generated SVG)
 // instead of using fields.coverUrl directly.
 async function updatePortfolioItem(id, fields = {}, { regenerateCover = false } = {}) {
@@ -193,6 +195,7 @@ async function updatePortfolioItem(id, fields = {}, { regenerateCover = false } 
   const merged = {
     name: fields.name !== undefined ? fields.name : existing.name,
     description: fields.description !== undefined ? fields.description : existing.description,
+    shortDesc: fields.shortDesc !== undefined ? fields.shortDesc : existing.short_desc,
     url: fields.url !== undefined ? fields.url : existing.url,
     tags: fields.tags !== undefined ? fields.tags : existing.tags,
     techTags: fields.techTags !== undefined ? fields.techTags : existing.tech_tags,
@@ -202,12 +205,13 @@ async function updatePortfolioItem(id, fields = {}, { regenerateCover = false } 
 
   let coverUrl = fields.coverUrl !== undefined ? fields.coverUrl : existing.cover_url;
   if (regenerateCover) {
-    coverUrl = await resolveCoverUrl({ name: merged.name, url: merged.url, coverUrl: null });
+    coverUrl = await resolveCoverUrl({ id, name: merged.name, url: merged.url, tags: merged.tags, coverUrl: null });
   }
 
   const supabaseUpdate = {
     name: merged.name,
     description: merged.description || null,
+    short_desc: merged.shortDesc || null,
     url: merged.url || null,
     tags: merged.tags || [],
     tech_tags: merged.techTags || [],
@@ -393,7 +397,7 @@ async function pullFromNotion() {
         result.updated.push(`${n.name} (${Object.keys(changes).join(', ')})`);
       }
     } else if (n.isPublic) {
-      const coverUrl = await resolveCoverUrl({ name: n.name, url: n.url, coverUrl: null });
+      const coverUrl = await resolveCoverUrl({ name: n.name, url: n.url, tags: n.topics, coverUrl: null });
       const { error } = await supabase.from('portfolio_items').insert([{
         name: n.name,
         description: n.description,

@@ -2,10 +2,20 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
+const { renderCover } = require('./cover-frame');
 
 const SITE_BASE_URL = process.env.SITE_BASE_URL || 'https://claire30212.github.io/portfolio';
 const COVERS_DIR = path.join(__dirname, 'covers');
 const STORAGE_BUCKET = 'covers';
+
+// Exceptions, by the item's exact url. A screenshot with any large picture is normally replaced
+// by a typography cover (it might show a person); picturesChecked marks pages checked by eye.
+const COVER_RULES = {
+  'https://clef-vault.pages.dev/vault': { captureUrl: 'https://clef-vault.pages.dev/' }, // the item links to the login page
+  'https://prompt-manager.claire30212.workers.dev/': { captureUrl: null }, // shows saved photos of people
+  'https://claire30212.github.io/crystal-studio/': { picturesChecked: true },
+  'https://claire30212.github.io/crystal-studio/zodiac-natal.html': { picturesChecked: true }
+};
 
 // Storage writes need the service_role key (bypasses RLS) — server-side only, never expose to the browser.
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
@@ -422,21 +432,59 @@ function isGeneratedCover(coverUrl) {
   return /-[0-9a-f]{8}\.svg$/i.test(coverUrl);
 }
 
+// The item's position by creation date (1 = oldest) picks its cover background, so
+// regenerating a cover keeps the same colour. An item that isn't saved yet gets the next number.
+async function lookupItem({ id, name }) {
+  const { data, error } = await supabase
+    .from('portfolio_items')
+    .select('id, name, tags')
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(`Supabase select failed: ${error.message}`);
+  const index = data.findIndex(i => (id ? i.id === id : i.name === name));
+  return { number: (index === -1 ? data.length : index) + 1, tags: index === -1 ? [] : data[index].tags };
+}
+
+async function uploadPng(filename, buffer) {
+  const { error } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .upload(filename, buffer, { contentType: 'image/png', upsert: true });
+  if (error) throw new Error(`Supabase Storage upload failed for ${filename}: ${error.message}`);
+  return supabase.storage.from(STORAGE_BUCKET).getPublicUrl(filename).data.publicUrl;
+}
+
+async function renderItemCover({ id, name, url, tags }) {
+  const item = await lookupItem({ id, name });
+  const rule = COVER_RULES[url] || {};
+  return renderCover({
+    name,
+    url: rule.captureUrl === undefined ? url : rule.captureUrl,
+    picturesChecked: rule.picturesChecked,
+    tags: tags || item.tags,
+    number: item.number
+  });
+}
+
+// Uploads both sizes: "<slug>-wide.png" is the cover_url, and app.js finds the
+// near-square version by swapping "-wide.png" for "-tall.png".
+async function uploadCover(name, cover) {
+  const [wideUrl] = await Promise.all([
+    uploadPng(`${slugify(name)}-wide.png`, cover.wide),
+    uploadPng(`${slugify(name)}-tall.png`, cover.tall)
+  ]);
+  return `${wideUrl}?v=${Date.now()}`;
+}
+
 // Resolves a cover image URL for a portfolio item, in order:
 // 1. explicit coverUrl wins
-// 2. OG image scraped from the item's own url
-// 3. headless-browser screenshot of the site, uploaded to Supabase Storage
-// 4. generated Morandi-style SVG, uploaded to Supabase Storage (the hosted admin's disk is
-//    ephemeral and never reaches GitHub Pages); falls back to covers/ only if the upload fails
-async function resolveCoverUrl({ name, url, coverUrl }) {
+// 2. (A) framed screenshot of the live site, or (B) a typography cover if that isn't usable
+// 3. generated SVG, only if headless Chrome or the upload is broken
+async function resolveCoverUrl({ id, name, url, tags, coverUrl }) {
   if (coverUrl) return coverUrl;
 
-  if (url) {
-    const og = await fetchOgImage(url);
-    if (og) return og;
-
-    const screenshotUrl = await captureAndUploadScreenshot(name, url);
-    if (screenshotUrl) return screenshotUrl;
+  try {
+    return await uploadCover(name, await renderItemCover({ id, name, url, tags }));
+  } catch (err) {
+    console.warn(`⚠ Cover rendering failed for ${name}: ${err.message}`);
   }
 
   const svgUrl = await uploadSvgToStorage(name, generateMorandiCoverSvg(name));
@@ -444,6 +492,8 @@ async function resolveCoverUrl({ name, url, coverUrl }) {
 }
 
 module.exports = {
+  renderItemCover,
+  uploadCover,
   resolveCoverUrl,
   fetchOgImage,
   captureScreenshot,

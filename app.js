@@ -5,15 +5,25 @@ const SUPABASE_KEY = 'sb_publishable_D8xJND9DJONcH7FOvsMCww_n4a5Rx9D';
 const { createClient } = supabase;
 const db = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-let allItems = [];
-let activeTag = null;
-
 const TAG_ORDER = ['CélesteDestin', 'Spiritual', 'Lifestyle', 'Creative', 'Kids'];
 
-async function loadPortfolio() {
-  const gallery = document.getElementById('gallery');
-  const emptyState = document.getElementById('emptyState');
+let allItems = [];
 
+const byId = id => document.getElementById(id);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showStatus(message) {
+  byId('status').textContent = message;
+  byId('status').hidden = !message;
+}
+
+async function loadPortfolio() {
   try {
     const { data, error } = await db
       .from('portfolio_items')
@@ -22,138 +32,101 @@ async function loadPortfolio() {
       .order('created_at', { ascending: false });
 
     if (error) throw error;
-
     allItems = data || [];
-
-    if (allItems.length === 0) {
-      gallery.innerHTML = '';
-      emptyState.style.display = 'block';
-      return;
-    }
-
-    buildFilterBar(allItems);
-    renderCards(allItems);
   } catch (err) {
-    gallery.innerHTML = `
-      <div class="loading">
-        <p style="color:#c0715a;">⚠ 無法連線到資料庫</p>
-        <p style="font-size:.8rem;">${err.message}</p>
-      </div>`;
     console.error('Supabase error:', err);
+    showStatus('作品暫時載入不了，請稍後重新整理頁面。');
+    return;
   }
+
+  if (allItems.length === 0) {
+    showStatus('目前還沒有公開的作品。');
+    return;
+  }
+
+  byId('itemCount').textContent = allItems.length;
+  byId('upcomingLink').hidden = allItems.every(i => i.url);
+  buildFilterBar();
+  render(null);
 }
 
-function buildFilterBar(items) {
-  const bar = document.getElementById('filterBar');
-  bar.innerHTML = '';
-
-  const allBtn = createFilterBtn('All', null);
-  allBtn.classList.add('active');
-  bar.appendChild(allBtn);
-
-  TAG_ORDER.forEach(tag => bar.appendChild(createFilterBtn(tag, tag)));
-}
-
-function createFilterBtn(label, tag) {
-  const btn = document.createElement('button');
-  btn.className = 'filter-btn';
-  btn.textContent = label;
-  btn.addEventListener('click', () => {
-    activeTag = tag;
-    document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    const filtered = tag ? allItems.filter(i => (i.tags || []).includes(tag)) : allItems;
-    renderCards(filtered);
-  });
-  return btn;
-}
-
-function renderCards(items) {
-  const gallery = document.getElementById('gallery');
-  gallery.innerHTML = '';
-
-  items.forEach(item => {
-    const card = document.createElement('article');
-    card.className = 'card';
-
-    // Cover image
-    if (item.cover_url) {
-      const img = document.createElement('img');
-      img.className = 'card-cover';
-      img.src = item.cover_url;
-      img.alt = item.name;
-      img.loading = 'lazy';
-      img.onerror = () => img.replaceWith(placeholder(item.name));
-      card.appendChild(img);
-    } else {
-      card.appendChild(placeholder(item.name));
-    }
-
-    // Body
-    const body = document.createElement('div');
-    body.className = 'card-body';
-
-    if (item.platform) {
-      const platform = document.createElement('div');
-      platform.className = 'card-platform';
-      platform.textContent = item.platform;
-      body.appendChild(platform);
-    }
-
-    const name = document.createElement('h2');
-    name.className = 'card-name';
-    name.textContent = item.name;
-    body.appendChild(name);
-
-    if (item.description) {
-      const desc = document.createElement('p');
-      desc.className = 'card-desc';
-      desc.textContent = item.description;
-      body.appendChild(desc);
-    }
-
-    if ((item.tags || []).length > 0) {
-      const tagRow = document.createElement('div');
-      tagRow.className = 'card-tags';
-      item.tags.forEach(t => {
-        const span = document.createElement('span');
-        span.className = 'tag';
-        span.textContent = t;
-        tagRow.appendChild(span);
-      });
-      body.appendChild(tagRow);
-    }
-
-    card.appendChild(body);
-
-    // Footer button
-    const footer = document.createElement('div');
-    footer.className = 'card-footer';
-    if (item.url) {
-      const a = document.createElement('a');
-      a.className = 'btn-link';
-      a.href = item.url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = '查看作品 →';
-      footer.appendChild(a);
-    } else {
-      const span = document.createElement('span');
-      span.className = 'btn-no-link';
-      span.textContent = '即將上線';
-      footer.appendChild(span);
-    }
-    card.appendChild(footer);
-
-    gallery.appendChild(card);
+function buildFilterBar() {
+  const bar = byId('filterBar');
+  [null, ...TAG_ORDER].forEach(tag => {
+    const chip = el('button', 'chip', tag || '全部');
+    chip.type = 'button';
+    chip.setAttribute('aria-pressed', String(tag === null));
+    chip.addEventListener('click', () => {
+      bar.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', String(c === chip)));
+      render(tag);
+    });
+    bar.appendChild(chip);
   });
 }
 
-function placeholder(name) {
-  const div = document.createElement('div');
-  div.className = 'card-cover-placeholder';
-  div.textContent = (name || '?').charAt(0).toUpperCase();
-  return div;
+function render(tag) {
+  const items = tag ? allItems.filter(i => (i.tags || []).includes(tag)) : allItems;
+
+  fillSection('featured', items.filter(i => i.url && i.featured), true);
+  fillSection('all', items.filter(i => i.url && !i.featured), false);
+  fillSection('upcoming', items.filter(i => !i.url), false);
+  showStatus(items.length ? '' : '這個主題還沒有作品。');
+}
+
+function fillSection(id, items, featured) {
+  const section = byId(id);
+  section.hidden = items.length === 0;
+  section.querySelector('.grid').replaceChildren(...items.map(i => createCard(i, featured)));
+}
+
+function createCard(item, featured) {
+  const card = el(item.url ? 'a' : 'article', featured ? 'card card--featured' : 'card');
+  if (item.url) {
+    card.href = item.url;
+    card.target = '_blank';
+    card.rel = 'noopener noreferrer';
+  }
+
+  card.appendChild(createCover(item, featured));
+
+  const topics = (item.tags || []).slice(0, 2).join(' · ');
+  if (topics || item.platform) {
+    const meta = el('p', 'meta', topics);
+    if (item.platform) meta.appendChild(el('span', 'platform', (topics ? ' · ' : '') + item.platform));
+    card.appendChild(meta);
+  }
+  card.appendChild(el('h3', '', item.name));
+  const desc = item.short_desc || item.description;
+  if (desc) card.appendChild(el('p', 'desc', desc));
+  if (featured) card.appendChild(el('span', 'more', '查看作品 →'));
+  return card;
+}
+
+function createCover(item, featured) {
+  const cover = el('div', 'cover');
+  const typeCover = () => cover.replaceChildren(el('div', 'type-cover', item.name));
+
+  if (!item.cover_url) {
+    typeCover();
+    return cover;
+  }
+
+  const picture = el('picture');
+  // Generated covers also come in a near-square size, for featured cards and phones.
+  if (item.cover_url.includes('-wide.png')) {
+    const tall = el('source');
+    tall.media = featured ? '(max-width: 480px), (min-width: 820px)' : '(max-width: 480px)';
+    tall.srcset = item.cover_url.replace('-wide.png', '-tall.png');
+    picture.appendChild(tall);
+  }
+  const img = el('img');
+  img.alt = '';
+  if (!featured) img.loading = 'lazy';
+  img.addEventListener('error', typeCover);
+  img.src = item.cover_url;
+  picture.appendChild(img);
+  cover.appendChild(picture);
+  return cover;
 }
 
 loadPortfolio();

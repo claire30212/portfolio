@@ -37,6 +37,9 @@ function fieldsMarkup(values = {}) {
     <label>網站介紹
       <textarea name="description" rows="2">${escapeHtml(values.description || '')}</textarea>
     </label>
+    <label>短描述（40 字內，作品集卡片優先顯示）
+      <input name="shortDesc" maxlength="40" value="${escapeAttr(values.short_desc || '')}">
+    </label>
     <label>網址
       <input name="url" type="url" placeholder="https://" value="${escapeAttr(values.url || '')}">
     </label>
@@ -67,6 +70,7 @@ function readForm(form) {
   return {
     name: fd.get('name')?.trim(),
     description: fd.get('description')?.trim() || null,
+    shortDesc: fd.get('shortDesc')?.trim() || null,
     url: fd.get('url')?.trim() || null,
     tags: fd.getAll('topicTags'),
     techTags: (fd.get('techTags') || '').split(',').map(t => t.trim()).filter(Boolean),

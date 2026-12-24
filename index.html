@@ -6,44 +6,48 @@
   <title>Claire's Portfolio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500&family=Playfair+Display:wght@400;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500&family=Noto+Serif+TC:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-  <header>
-    <div class="header-inner">
-      <span class="logo">Claire</span>
-      <nav>
-        <a href="#gallery">作品集</a>
-        <a href="mailto:claire30212@gmail.com">聯繫我</a>
-      </nav>
-    </div>
+  <header class="wrap site-header">
+    <a class="logo" href="./">Claire</a>
+    <nav>
+      <a href="#works">作品</a>
+      <a href="#upcoming" id="upcomingLink" hidden>即將上線</a>
+      <a href="mailto:claire30212@gmail.com">聯繫我</a>
+    </nav>
   </header>
 
-  <section class="hero">
-    <h1>作品集</h1>
-    <p>記錄我建立的 AI 工具與專案</p>
-  </section>
-
-  <main>
-    <div class="filter-bar" id="filterBar"></div>
-
-    <section class="gallery" id="gallery">
-      <div class="loading">
-        <div class="spinner"></div>
-        <p>載入中…</p>
-      </div>
+  <main class="wrap" id="works">
+    <section class="hero">
+      <p class="eyebrow">PORTFOLIO — 2026</p>
+      <h1>把日常需要的，<wbr>一個個做成小工具。</h1>
+      <hr class="gold-line">
+      <p class="intro">用 Claude 等 AI 工具，做過 <span id="itemCount">多</span> 個 App 與網站，涵蓋生活、親子與水晶靈性主題。</p>
+      <div class="filter-bar" id="filterBar" role="group" aria-label="依主題篩選"></div>
     </section>
 
-    <div class="empty-state" id="emptyState" style="display:none;">
-      <p>目前還沒有公開的作品，請稍後再來 ✨</p>
-    </div>
+    <p class="status" id="status" role="status">載入中…</p>
+
+    <section class="section" id="featured" hidden>
+      <h2>精選作品</h2>
+      <div class="grid"></div>
+    </section>
+
+    <section class="section" id="all" hidden>
+      <h2>全部作品</h2>
+      <div class="grid"></div>
+    </section>
+
+    <section class="section" id="upcoming" hidden>
+      <h2>即將上線</h2>
+      <div class="grid"></div>
+    </section>
   </main>
 
-  <footer>
-    <p>© 2026 Claire &nbsp;·&nbsp; 以 Supabase + Notion 驅動</p>
-  </footer>
+  <footer class="wrap site-footer">© 2026 Claire　以 Supabase + Notion 驅動</footer>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <script src="app.js"></script>
