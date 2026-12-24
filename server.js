@@ -7,7 +7,8 @@ const {
   addToPortfolio,
   listPortfolioItems,
   updatePortfolioItem,
-  deletePortfolioItem
+  deletePortfolioItem,
+  pullFromNotion
 } = require('./notion-sync');
 const { resolveCoverUrl } = require('./cover-generator');
 
@@ -117,6 +118,23 @@ app.post('/admin/api/resolve-cover', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// --- Notion → site: check Notion for edits every minute (0 turns it off) ---
+const PULL_MINUTES = Number(process.env.NOTION_PULL_MINUTES ?? 1);
+
+async function runNotionPull() {
+  try {
+    const { added, updated, hidden } = await pullFromNotion();
+    if (added.length) console.log('🔄 Notion → 網站 新增:', added.join('、'));
+    if (updated.length) console.log('🔄 Notion → 網站 更新:', updated.join('、'));
+    if (hidden.length) console.log('🔄 Notion → 網站 隱藏:', hidden.join('、'));
+  } catch (err) {
+    console.error('⚠ Notion → 網站 同步失敗:', err.message);
+  } finally {
+    setTimeout(runNotionPull, PULL_MINUTES * 60 * 1000);
+  }
+}
+if (PULL_MINUTES > 0) runNotionPull();
 
 app.listen(PORT, () => {
   console.log(`✅ Admin server running: http://localhost:${PORT}/admin`);
