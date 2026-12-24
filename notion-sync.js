@@ -12,10 +12,69 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 // 工具名稱  (title)
 // 網站介紹  (rich_text)  – description
 // 網站      (rich_text)  – url (stored as text)
-// Multi-select (multi_select) – tags
+// 類別      (multi_select) – one topic, taken from the site's topic tags
+// 技術      (multi_select) – tech tags
 // 開發平台  (select)     – platform
 // 是否公開  (checkbox)
 // Date      (date)
+
+// Same order as the filter bar in app.js. Notion keeps one topic per tool, so when an
+// item has several on the site the first one in this order is used.
+const TOPIC_TAGS = ['CélesteDestin', 'Spiritual', 'Lifestyle', 'Creative', 'Kids'];
+
+// Older items stored themes in tech_tags; keep them out of Notion's 技術 column.
+const NON_TECH_TAGS = new Set([
+  '兒童學習', '身心靈', '生活小工具', '創作工具', '生命靈數', '命理', '九宮格', '水晶',
+  '水晶推薦', 'CélesteDestin 水晶工具', '測試', 'auto', 'edited', 'AES-256', ...TOPIC_TAGS
+]);
+const TECH_ALIASES = { 'Cloudflare Pages': 'Cloudflare', 'Cloudflare Workers': 'Cloudflare' };
+
+function toNotionTopic(tags) {
+  const topic = TOPIC_TAGS.find(t => (tags || []).includes(t));
+  return topic ? [topic] : [];
+}
+
+function toNotionTech(techTags) {
+  const cleaned = (techTags || [])
+    .filter(t => !NON_TECH_TAGS.has(t))
+    .map(t => TECH_ALIASES[t] || t);
+  return [...new Set(cleaned)];
+}
+
+const plainText = prop => ((prop && (prop.title || prop.rich_text)) || []).map(t => t.plain_text).join('');
+const normalizeUrl = u => (u || '').trim().replace(/\/+$/, '').toLowerCase();
+const normalizeName = n => (n || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+
+// Finds the live page in the Tools database with the same URL, or else the same name.
+async function findNotionPage({ name, url }) {
+  const pages = [];
+  let cursor;
+  do {
+    const res = await notion.databases.query({
+      database_id: process.env.NOTION_DATABASE_ID,
+      start_cursor: cursor
+    });
+    pages.push(...res.results);
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
+
+  const byUrl = url && pages.find(p => normalizeUrl(plainText(p.properties['網站'])) === normalizeUrl(url));
+  return byUrl || pages.find(p => normalizeName(plainText(p.properties['工具名稱'])) === normalizeName(name)) || null;
+}
+
+// Returns the linked page id, or a matching live page if the link is empty or in the trash.
+async function resolveNotionPageId({ notionPageId, name, url }) {
+  if (notionPageId) {
+    try {
+      const page = await notion.pages.retrieve({ page_id: notionPageId });
+      if (!page.archived && !page.in_trash) return notionPageId;
+    } catch (err) {
+      if (err.code !== 'object_not_found') throw err;
+    }
+  }
+  const match = await findNotionPage({ name, url });
+  return match ? match.id : null;
+}
 
 function buildNotionProperties({ name, description, url, tags = [], techTags = [], platform, isPublic }) {
   const properties = {
@@ -37,13 +96,13 @@ function buildNotionProperties({ name, description, url, tags = [], techTags = [
       rich_text: url ? [{ text: { content: url } }] : []
     };
   }
-  if (tags !== undefined || techTags !== undefined) {
-    // Notion has no separate "filter tags" concept, so its multi-select keeps the
-    // full picture: the site's single topic tag plus all the tech/content tags.
-    const combined = [...(tags || []), ...(techTags || [])];
-    properties['Multi-select'] = {
-      multi_select: combined.map(t => ({ name: t }))
-    };
+  if (tags !== undefined) {
+    properties['類別'] = { multi_select: toNotionTopic(tags).map(name => ({ name })) };
+  }
+  // Leave 技術 alone when the site has nothing to say about it.
+  const tech = toNotionTech(techTags);
+  if (tech.length > 0) {
+    properties['技術'] = { multi_select: tech.map(name => ({ name })) };
   }
   if (platform !== undefined) {
     properties['開發平台'] = platform ? { select: { name: platform } } : { select: null };
@@ -57,14 +116,17 @@ async function addToPortfolio({ name, description, url, tags = [], techTags = []
   const resolvedCoverUrl = await resolveCoverUrl({ name, url, coverUrl });
 
   // --- Notion ---
+  // Reuse the page if the tool is already listed in Notion, so it isn't added twice.
   const notionPayload = {
-    parent: { database_id: process.env.NOTION_DATABASE_ID },
     properties: buildNotionProperties({ name, description, url, tags, techTags, platform, isPublic }),
     cover: { external: { url: resolvedCoverUrl } }
   };
 
-  const notionPage = await notion.pages.create(notionPayload);
-  console.log('✅ Notion page created:', notionPage.id);
+  const existingPage = await findNotionPage({ name, url });
+  const notionPage = existingPage
+    ? await notion.pages.update({ page_id: existingPage.id, ...notionPayload })
+    : await notion.pages.create({ parent: { database_id: process.env.NOTION_DATABASE_ID }, ...notionPayload });
+  console.log(`✅ Notion page ${existingPage ? 'updated' : 'created'}:`, notionPage.id);
 
   // --- Supabase ---
   const { data, error } = await supabase
@@ -147,9 +209,15 @@ async function updatePortfolioItem(id, fields = {}, { regenerateCover = false } 
 
   if (error) throw new Error(`Supabase update failed: ${error.message}`);
 
-  if (existing.notion_page_id) {
+  const notionPageId = await resolveNotionPageId({
+    notionPageId: existing.notion_page_id,
+    name: merged.name,
+    url: merged.url
+  });
+
+  if (notionPageId) {
     await notion.pages.update({
-      page_id: existing.notion_page_id,
+      page_id: notionPageId,
       properties: buildNotionProperties({
         name: merged.name,
         description: merged.description,
@@ -161,6 +229,15 @@ async function updatePortfolioItem(id, fields = {}, { regenerateCover = false } 
       }),
       cover: coverUrl ? { external: { url: coverUrl } } : null
     });
+
+    if (notionPageId !== existing.notion_page_id) {
+      const { error: linkError } = await supabase
+        .from('portfolio_items')
+        .update({ notion_page_id: notionPageId })
+        .eq('id', id);
+      if (linkError) throw new Error(`Supabase link update failed: ${linkError.message}`);
+      data.notion_page_id = notionPageId;
+    }
   }
 
   return data;
