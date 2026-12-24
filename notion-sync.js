@@ -45,8 +45,8 @@ const plainText = prop => ((prop && (prop.title || prop.rich_text)) || []).map(t
 const normalizeUrl = u => (u || '').trim().replace(/\/+$/, '').toLowerCase();
 const normalizeName = n => (n || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
-// Finds the live page in the Tools database with the same URL, or else the same name.
-async function findNotionPage({ name, url }) {
+// Every live page in the Tools database (pages in the trash are not returned).
+async function listNotionPages() {
   const pages = [];
   let cursor;
   do {
@@ -57,7 +57,12 @@ async function findNotionPage({ name, url }) {
     pages.push(...res.results);
     cursor = res.has_more ? res.next_cursor : undefined;
   } while (cursor);
+  return pages;
+}
 
+// Finds the live page in the Tools database with the same URL, or else the same name.
+async function findNotionPage({ name, url }) {
+  const pages = await listNotionPages();
   const byUrl = url && pages.find(p => normalizeUrl(plainText(p.properties['網站'])) === normalizeUrl(url));
   return byUrl || pages.find(p => normalizeName(plainText(p.properties['工具名稱'])) === normalizeName(name)) || null;
 }
@@ -109,6 +114,17 @@ function buildNotionProperties({ name, description, url, tags = [], techTags = [
   }
 
   return properties;
+}
+
+// Admin saves and the Notion pull run one at a time, so a pull can't read Notion halfway
+// through a save and put the old values back.
+let queue = Promise.resolve();
+function exclusive(fn) {
+  return (...args) => {
+    const run = queue.then(() => fn(...args));
+    queue = run.catch(() => {});
+    return run;
+  };
 }
 
 async function addToPortfolio({ name, description, url, tags = [], techTags = [], platform, coverUrl, isPublic = true }) {
@@ -308,11 +324,110 @@ async function backfillMissingCovers() {
   return results;
 }
 
+const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+
+function readNotionPage(page) {
+  const p = page.properties;
+  const options = prop => ((prop && prop.multi_select) || []).map(o => o.name);
+  return {
+    name: plainText(p['工具名稱']).trim(),
+    description: plainText(p['網站介紹']).trim() || null,
+    url: plainText(p['網站']).trim() || null,
+    platform: (p['開發平台'] && p['開發平台'].select && p['開發平台'].select.name) || null,
+    topics: options(p['類別']),
+    tech: options(p['技術']),
+    isPublic: !!(p['是否公開'] && p['是否公開'].checkbox)
+  };
+}
+
+// Fields of a site item that differ from its Notion page.
+function diffFromNotion(item, page) {
+  const n = readNotionPage(page);
+  const changes = {};
+  if (n.name && n.name !== item.name) changes.name = n.name;
+  if (n.description !== (item.description || null)) changes.description = n.description;
+  if (n.url !== (item.url || null)) changes.url = n.url;
+  if (n.platform !== (item.platform || null)) changes.platform = n.platform;
+  if (n.isPublic !== !!item.is_public) changes.is_public = n.isPublic;
+  // Notion holds one topic and no legacy tags, so only replace the site's tags on a real change.
+  if (!sameSet(n.topics, toNotionTopic(item.tags))) changes.tags = n.topics;
+  if (!sameSet(n.tech, toNotionTech(item.tech_tags))) changes.tech_tags = n.tech;
+  if (item.notion_page_id !== page.id) changes.notion_page_id = page.id;
+  return changes;
+}
+
+// Copies edits made in Notion to the site. Pages with 是否公開 ticked are added if missing;
+// unticking it, or trashing the page, hides the item. Nothing is ever deleted from Supabase.
+async function pullFromNotion() {
+  const pages = await listNotionPages();
+  if (!pages.some(p => readNotionPage(p).isPublic)) {
+    throw new Error('Notion 沒有任何公開的工具，為避免誤把網站清空，這次不同步');
+  }
+
+  const items = await listPortfolioItems();
+  const result = { added: [], updated: [], hidden: [] };
+  const matched = new Set();
+  const livePageIds = new Set(pages.map(p => p.id));
+
+  const save = async (item, changes) => {
+    const { error } = await supabase.from('portfolio_items').update(changes).eq('id', item.id);
+    if (error) throw new Error(`Supabase update failed: ${error.message}`);
+  };
+
+  for (const page of pages) {
+    const n = readNotionPage(page);
+    if (!n.name) continue;
+
+    const free = items.filter(i => !matched.has(i.id));
+    const unlinked = free.filter(i => !livePageIds.has(i.notion_page_id));
+    const item =
+      free.find(i => i.notion_page_id === page.id) ||
+      (n.url && unlinked.find(i => normalizeUrl(i.url) === normalizeUrl(n.url))) ||
+      unlinked.find(i => normalizeName(i.name) === normalizeName(n.name));
+
+    if (item) {
+      matched.add(item.id);
+      const changes = diffFromNotion(item, page);
+      if (Object.keys(changes).length > 0) {
+        await save(item, changes);
+        result.updated.push(`${n.name} (${Object.keys(changes).join(', ')})`);
+      }
+    } else if (n.isPublic) {
+      const coverUrl = await resolveCoverUrl({ name: n.name, url: n.url, coverUrl: null });
+      const { error } = await supabase.from('portfolio_items').insert([{
+        name: n.name,
+        description: n.description,
+        url: n.url,
+        tags: n.topics,
+        tech_tags: n.tech,
+        platform: n.platform,
+        notion_page_id: page.id,
+        cover_url: coverUrl,
+        is_public: true
+      }]);
+      if (error) throw new Error(`Supabase insert failed: ${error.message}`);
+      result.added.push(n.name);
+    }
+  }
+
+  // Linked page no longer in the database: hide the item only once Notion confirms the trash.
+  for (const item of items.filter(i => !matched.has(i.id) && i.notion_page_id && i.is_public)) {
+    const page = await notion.pages.retrieve({ page_id: item.notion_page_id });
+    if (page.archived || page.in_trash) {
+      await save(item, { is_public: false });
+      result.hidden.push(item.name);
+    }
+  }
+
+  return result;
+}
+
 module.exports = {
-  addToPortfolio,
+  addToPortfolio: exclusive(addToPortfolio),
   listPortfolioItems,
-  updatePortfolioItem,
-  deletePortfolioItem,
+  updatePortfolioItem: exclusive(updatePortfolioItem),
+  deletePortfolioItem: exclusive(deletePortfolioItem),
+  pullFromNotion: exclusive(pullFromNotion),
   backfillMissingCovers,
   notion,
   supabase
